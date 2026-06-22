@@ -546,7 +546,16 @@ int session_load(Session *s) {
                    when the session died before logind (re)started. */
 
                 fd = session_create_fifo(s);
-                safe_close(fd);
+                if (fd < 0 && access(s->fifo_path, F_OK) < 0) {
+                        /* FIFO was removed by an older logind during
+                           restart. Recreate it and leak the write end
+                           fd to prevent a spurious EOF. Session death
+                           is still detected via the scope unit. */
+                        log_warning("Session %s: FIFO %s was lost, recreating.", s->id, s->fifo_path);
+                        if (mkfifo(s->fifo_path, 0600) >= 0 || errno == EEXIST)
+                                (void) session_create_fifo(s);
+                } else
+                        safe_close(fd);
         }
 
         if (realtime)

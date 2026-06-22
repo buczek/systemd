@@ -93,8 +93,6 @@ Session* session_free(Session *s) {
 
         s->timer_event_source = sd_event_source_unref(s->timer_event_source);
 
-        session_remove_fifo(s);
-
         session_drop_controller(s);
 
         while ((sd = hashmap_first(s->devices)))
@@ -142,7 +140,13 @@ Session* session_free(Session *s) {
 
         hashmap_remove(s->manager->sessions, s->id);
 
+        sd_event_source_unref(s->fifo_event_source);
+        safe_close(s->fifo_fd);
+
+        /* Note that we remove neither the state file nor the fifo path here, since we want both to survive
+         * daemon restarts */
         free(s->state_file);
+        free(s->fifo_path);
 
         return mfree(s);
 }
@@ -546,7 +550,16 @@ int session_load(Session *s) {
                    when the session died before logind (re)started. */
 
                 fd = session_create_fifo(s);
-                safe_close(fd);
+                if (fd < 0 && access(s->fifo_path, F_OK) < 0) {
+                        /* FIFO was removed by an older logind during
+                           restart. Recreate it and leak the write end
+                           fd to prevent a spurious EOF. Session death
+                           is still detected via the scope unit. */
+                        log_warning("Session %s: FIFO %s was lost, recreating.", s->id, s->fifo_path);
+                        if (mkfifo(s->fifo_path, 0600) >= 0 || errno == EEXIST)
+                                (void) session_create_fifo(s);
+                } else
+                        safe_close(fd);
         }
 
         if (realtime)
